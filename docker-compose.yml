@@ -1,0 +1,19 @@
+services:
+  exchange-bot:
+    build: .
+    container_name: tg_exchange_bot
+    restart: unless-stopped
+    environment:
+      - PYTHONUNBUFFERED=1
+      - TZ=Asia/Shanghai
+    volumes:
+      - ./config.ini:/app/config.ini:ro
+      - ./data:/app/data
+      - ./logs:/app/logs
+    healthcheck:
+      # 只探测能否连上 Telegram 的 443(不再依赖没安装的 requests)
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('api.telegram.org', 443), timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
