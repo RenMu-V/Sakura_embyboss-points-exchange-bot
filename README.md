@@ -40,6 +40,7 @@ docker compose logs -f
 | `[telegram]` 的 `token` | Telegram Bot Token |
 | `[api_sutang]` | 来源服务的 API 地址和 Token |
 | `[api_mitang]` | 目标服务的 API 地址和 Token |
+| API 配置中的 `not_bound_codes` | 可选。该服务以 HTTP 200 返回时，表示用户尚未注册或绑定的业务码。多个值用英文逗号分隔，默认留空 |
 | `[settings]` 的 `exchange_rate` | 兑换比例。例如 `5` 表示 5 个来源积分兑换 1 个目标积分 |
 | `[admin]` 的 `user_ids` | 管理员 Telegram 用户 ID；多人用英文逗号分隔 |
 | `[notification]` 的 `group_ids` | 可选的通知群组 ID；多个群组用英文逗号分隔 |
@@ -53,11 +54,15 @@ docker compose logs -f
 - `/exchange`：选择兑换金额并确认。
 - `/history`：查看自己的兑换记录。
 
+兑换确认订单有效期为 10 分钟，每个确认按钮只能成功提交一次。订单过期或已提交后，需要重新发起兑换。
+
 管理员还可以使用 `/admin_history`、`/admin_stats` 和 `/admin_user <用户ID>` 查看记录与统计。
 
 ## 异常交易
 
 如果积分服务响应超时，导致无法确认是否已处理，机器人会暂停该笔交易，显示交易编号并通知管理员。为避免重复扣款或重复到账，该用户需要先完成核对才能继续兑换。
+
+余额查询会区分用户尚未注册或绑定、积分服务暂时不可用和服务响应数据异常。`not_bound_codes` 命中的业务码会显示为尚未绑定；网络连接失败、超时或非成功 HTTP 状态会提示服务暂不可用；其他格式错误或未识别的业务错误码会提示联系管理员。查询未成功时不会发起积分扣款或加款。
 
 管理员先检查来源服务和目标服务的实际流水，再执行：
 

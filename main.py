@@ -16,7 +16,15 @@ from telegram.ext import (
 )
 
 from history import history_db
-from db_simple import get_user_points, perform_exchange as db_perform_exchange, ExchangeReviewRequired
+from credit_api import CreditQueryStatus
+from db_simple import (
+    INVALID_ORDER_MESSAGE,
+    cancel_order as db_cancel_order,
+    create_order as db_create_order,
+    get_user_points,
+    perform_exchange as db_perform_exchange,
+    ExchangeReviewRequired,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -171,25 +179,31 @@ def help_message() -> str:
             "3. <code>/query</code> - 查询两个服的当前积分")
 
 
-def query_message(sutang_points, mitang_points) -> str:
-    if sutang_points is not None and mitang_points is not None:
-        return (f"📊 <b>您的积分信息</b>\n\n"
-                f"🍬 <b>酥糖服</b>\n   酥值: <code>{sutang_points}</code>\n\n"
-                f"🍯 <b>蜜糖服</b>\n   蜜糖值: <code>{mitang_points}</code>\n\n"
-                f"💰 <b>可兑换数量</b>\n   最多可兑换 <code>{sutang_points // EXCHANGE_RATE}</code> 蜜糖值")
-    if sutang_points is not None:
-        return (f"📊 <b>您的积分信息</b>\n\n"
-                f"🍬 <b>酥糖服</b>\n   酥值: <code>{sutang_points}</code>\n\n"
-                f"❌ <b>蜜糖服</b>\n   未绑定账号\n\n"
-                f"💰 <b>可兑换数量</b>\n   最多可兑换 <code>{sutang_points // EXCHANGE_RATE}</code> 蜜糖值")
-    if mitang_points is not None:
-        return (f"📊 <b>您的积分信息</b>\n\n"
-                f"❌ <b>酥糖服</b>\n   未绑定账号\n\n"
-                f"🍯 <b>蜜糖服</b>\n   蜜糖值: <code>{mitang_points}</code>\n\n"
-                f"⚠️ 您需要先在酥糖服绑定账号才能进行兑换")
-    return ("❌ <b>查询失败</b>\n\n"
-            "您在酥糖服和蜜糖服都未绑定 Telegram 账号。\n"
-            "请先在相应服务器绑定账号后再使用兑换功能。")
+def _credit_status_text(result, unit_name: str) -> str:
+    """把查询分类转换为用户提示，不向上游用户展示原始异常或 token。"""
+    if result.status is CreditQueryStatus.OK:
+        return f"{unit_name}: <code>{result.credit}</code>"
+    if result.status is CreditQueryStatus.NOT_BOUND:
+        return "❌ 尚未注册或绑定 Telegram 账号"
+    if result.status is CreditQueryStatus.UNAVAILABLE:
+        return "⚠️ 服务暂时不可用，请稍后重试"
+    return "❌ 返回数据异常，请联系管理员"
+
+
+def query_message(sutang_result, mitang_result) -> str:
+    parts = [
+        "📊 <b>您的积分信息</b>\n",
+        f"🍬 <b>酥糖服</b>\n   {_credit_status_text(sutang_result, '酥值')}\n",
+        f"🍯 <b>蜜糖服</b>\n   {_credit_status_text(mitang_result, '蜜糖值')}",
+    ]
+    if sutang_result.status is CreditQueryStatus.OK:
+        parts.append(
+            f"\n💰 <b>可兑换数量</b>\n   最多可兑换 "
+            f"<code>{sutang_result.credit // EXCHANGE_RATE}</code> 蜜糖值"
+        )
+    if CreditQueryStatus.NOT_BOUND in (sutang_result.status, mitang_result.status):
+        parts.append("\n请先在相应服务器注册或绑定 Telegram 账号后再进行兑换。")
+    return "\n".join(parts)
 
 
 def history_message(records, stats) -> str:
@@ -218,26 +232,43 @@ async def fetch_and_format_history(tg_id: int, limit: int = 10) -> str:
 
 
 # --- 核心业务 ---
-async def perform_exchange(tg_id: int, amount: int, rate: int, context: ContextTypes.DEFAULT_TYPE) -> Tuple[bool, str]:
+def _order_for_notification(order_id: str):
+    if history_db is None:
+        return None
     try:
-        success, message = await db_perform_exchange(tg_id, amount, rate)
+        return history_db.get_order(order_id)
+    except Exception as e:
+        logger.error('读取订单通知明细失败，异常类型=%s', type(e).__name__)
+        return None
+
+
+async def perform_exchange(tg_id: int, order_id: str, context: ContextTypes.DEFAULT_TYPE) -> Tuple[bool, str]:
+    # 通知金额也只能来自订单，不能信任按钮回调中的任何金额。
+    order = _order_for_notification(order_id)
+    amount = order['amount'] if order else None
+    amount_added = order['amount_added'] if order else None
+    order_detail = (
+        f'兑换: <code>{amount}</code> 酥值 → <code>{amount_added}</code> 蜜糖值\n'
+        if order else f'订单号: <code>{escape(order_id)}</code>\n'
+    )
+    try:
+        success, message = await db_perform_exchange(tg_id, order_id)
         if success:
-            amount_to_add = amount // rate
+            if order is None:
+                logger.error('兑换成功但订单通知明细不可用 order_id=%s', order_id)
             await send_admin_notification(
                 context,
-                f"🎉 <b>兑换成功通知</b>\n\n用户 ID: <code>{tg_id}</code>\n"
-                f"兑换: <code>{amount}</code> 酥值 → <code>{amount_to_add}</code> 蜜糖值",
+                f"🎉 <b>兑换成功通知</b>\n\n用户 ID: <code>{tg_id}</code>\n{order_detail}",
             )
-            if tg_id not in ADMIN_IDS:
-                await send_group_notification(context, tg_id, amount, amount_to_add)
+            if order is not None and tg_id not in ADMIN_IDS:
+                await send_group_notification(context, tg_id, amount, amount_added)
         return success, message
     except ExchangeReviewRequired as e:
         logger.warning('兑换待核对 tg=%s %s', tg_id, e)
         await send_admin_notification(
             context,
             f'🚨 <b>兑换需要核对</b>\n用户 ID: <code>{tg_id}</code>\n'
-            f'本次请求金额: {amount} 酥值 → {amount // rate} 蜜糖值\n'
-            f'<code>{escape(str(e))}</code>',
+            f'{order_detail}<code>{escape(str(e))}</code>',
         )
         return False, (
             '⚠️ 兑换需要管理员核对，请勿重复提交。\n'
@@ -245,11 +276,11 @@ async def perform_exchange(tg_id: int, amount: int, rate: int, context: ContextT
             '已尝试通知管理员；如需帮助，请提供以上交易编号。'
         )
     except Exception as e:
-        logger.error("兑换操作出错: %s", e)
+        logger.error("兑换操作出错，异常类型=%s", type(e).__name__)
         await send_admin_notification(
             context,
             f"🚨 <b>兑换系统错误</b>\n\n用户 ID: <code>{tg_id}</code>\n"
-            f"尝试兑换: <code>{amount}</code> 酥值\n错误信息: <code>{e}</code>",
+            f"{order_detail}错误信息: <code>{escape(str(e))}</code>",
         )
         return False, "❌ 兑换失败：发生内部错误，请联系管理员。"
 
@@ -474,6 +505,24 @@ def exchange_markup() -> InlineKeyboardMarkup:
     ])
 
 
+def exchange_confirmation_text(amount: int) -> str:
+    return (
+        f"⚠️ <b>请确认兑换信息</b>\n\n"
+        f"您将兑换 <code>{amount}</code> 酥值\n"
+        f"您将获得 <code>{amount // EXCHANGE_RATE}</code> 蜜糖值\n\n"
+        f"🍬 酥糖服 → 🍯 蜜糖服\n比例: {EXCHANGE_RATE}:1\n\n"
+        "确认有效期为 10 分钟，确认按钮仅可提交一次。\n请确认您的操作："
+    )
+
+
+def exchange_confirmation_markup(order_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ 确认兑换", callback_data=f'confirm_exchange:{order_id}'),
+         InlineKeyboardButton("❌ 取消", callback_data=f'cancel_exchange:{order_id}')],
+        [InlineKeyboardButton("🔙 返回", callback_data='show_exchange')],
+    ])
+
+
 # --- 按钮回调 ---
 async def button_callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -508,18 +557,26 @@ async def button_callback_handler(update: Update, context: ContextTypes.DEFAULT_
         return WAITING_FOR_CUSTOM_AMOUNT
 
     if action.startswith('confirm_exchange:'):
-        try:
-            amount = int(action.split(':')[1])
-        except (ValueError, IndexError):
+        order_id = action.split(':', 1)[1]
+        if not order_id:
             await query.edit_message_text("❌ 无效的确认数据。")
             return
-        await query.edit_message_text(f"⏳ 正在处理兑换 {amount} 酥值，请稍候...")
-        success, message = await perform_exchange(tg_id, amount, EXCHANGE_RATE, context)
+        await query.edit_message_text("⏳ 正在处理兑换，请稍候...")
+        success, message = await perform_exchange(tg_id, order_id, context)
         await query.edit_message_text(message)
         return
 
     if action.startswith('cancel_exchange:'):
-        await query.edit_message_text("🚫 兑换已取消。\n\n" + main_menu_text(update.effective_user), reply_markup=main_menu_markup(), parse_mode='HTML')
+        order_id = action.split(':', 1)[1]
+        cancelled = bool(order_id) and await db_cancel_order(tg_id, order_id)
+        if cancelled:
+            text = "🚫 兑换已取消。"
+        else:
+            text = INVALID_ORDER_MESSAGE
+        await query.edit_message_text(
+            text + "\n\n" + main_menu_text(update.effective_user),
+            reply_markup=main_menu_markup(), parse_mode='HTML',
+        )
         return
 
     if action.startswith('exchange:'):
@@ -528,19 +585,14 @@ async def button_callback_handler(update: Update, context: ContextTypes.DEFAULT_
         except (ValueError, IndexError):
             await query.edit_message_text("❌ 无效的按钮数据。")
             return
-        amount_to_receive = amount // EXCHANGE_RATE
-        confirm_text = (
-            f"⚠️ <b>请确认兑换信息</b>\n\n"
-            f"您将兑换 <code>{amount}</code> 酥值\n"
-            f"您将获得 <code>{amount_to_receive}</code> 蜜糖值\n\n"
-            f"🍬 酥糖服 → 🍯 蜜糖服\n比例: {EXCHANGE_RATE}:1\n\n请确认您的操作："
+        order_id, error = await db_create_order(tg_id, amount, EXCHANGE_RATE)
+        if order_id is None:
+            await query.edit_message_text(error, reply_markup=exchange_markup())
+            return
+        await query.edit_message_text(
+            exchange_confirmation_text(amount),
+            reply_markup=exchange_confirmation_markup(order_id), parse_mode='HTML',
         )
-        keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton("✅ 确认兑换", callback_data=f'confirm_exchange:{amount}'),
-             InlineKeyboardButton("❌ 取消", callback_data=f'cancel_exchange:{amount}')],
-            [InlineKeyboardButton("🔙 返回", callback_data='show_exchange')],
-        ])
-        await query.edit_message_text(confirm_text, reply_markup=keyboard, parse_mode='HTML')
         return
 
     await query.edit_message_text("❌ 未知操作。")
@@ -567,19 +619,14 @@ async def handle_custom_amount(update: Update, context: ContextTypes.DEFAULT_TYP
         await update.message.reply_text(f"❌ 单次兑换不能超过 {MAX_EXCHANGE} 酥值。")
         return WAITING_FOR_CUSTOM_AMOUNT
 
-    amount_to_receive = amount // EXCHANGE_RATE
-    confirm_text = (
-        f"⚠️ <b>请确认兑换信息</b>\n\n"
-        f"您将兑换 <code>{amount}</code> 酥值\n"
-        f"您将获得 <code>{amount_to_receive}</code> 蜜糖值\n\n"
-        f"🍬 酥糖服 → 🍯 蜜糖服\n比例: {EXCHANGE_RATE}:1\n\n请确认您的操作："
+    order_id, error = await db_create_order(update.effective_user.id, amount, EXCHANGE_RATE)
+    if order_id is None:
+        await update.message.reply_text(error)
+        return WAITING_FOR_CUSTOM_AMOUNT
+    await update.message.reply_text(
+        exchange_confirmation_text(amount),
+        reply_markup=exchange_confirmation_markup(order_id), parse_mode='HTML',
     )
-    keyboard = InlineKeyboardMarkup([
-        [InlineKeyboardButton("✅ 确认兑换", callback_data=f'confirm_exchange:{amount}'),
-         InlineKeyboardButton("❌ 取消", callback_data=f'cancel_exchange:{amount}')],
-        [InlineKeyboardButton("🔙 返回", callback_data='show_exchange')],
-    ])
-    await update.message.reply_text(confirm_text, reply_markup=keyboard, parse_mode='HTML')
     return ConversationHandler.END
 
 

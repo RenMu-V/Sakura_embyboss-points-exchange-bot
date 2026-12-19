@@ -10,7 +10,7 @@ import os
 import sqlite3
 import threading
 from uuid import uuid4
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -33,6 +33,20 @@ CREATE TABLE IF NOT EXISTS exchanges (
 )
 """
 
+_ORDERS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS exchange_orders (
+    order_id TEXT PRIMARY KEY,
+    tg_id INTEGER NOT NULL,
+    amount INTEGER NOT NULL,
+    amount_added INTEGER NOT NULL,
+    rate INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    transaction_id TEXT,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+)
+"""
+
 # 需要管理员核对的状态；这些记录会阻止该用户再次兑换。
 _UNRESOLVED_STATUSES = ('pending', 'unknown', 'refund_failed')
 # 管理员可手动终态。
@@ -49,6 +63,7 @@ class ExchangeHistory:
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.execute(_SCHEMA)
+            self._conn.execute(_ORDERS_SCHEMA)
             columns = {row['name'] for row in self._conn.execute('PRAGMA table_info(exchanges)')}
             for name in ('transaction_id', 'stage', 'detail'):
                 if name not in columns:
@@ -92,6 +107,63 @@ class ExchangeHistory:
                 os.rename(legacy_json, legacy_json + ".migrated")
             except Exception as e:
                 logger.warning("重命名旧 JSON 失败: %s", e)
+
+    def create_order(self, tg_id: int, amount: int, rate: int, ttl_seconds: int = 600) -> str:
+        """创建待确认订单，金额与兑换比例在此固定。"""
+        order_id = uuid4().hex
+        now = datetime.now()
+        created_at = now.isoformat()
+        expires_at = (now + timedelta(seconds=ttl_seconds)).isoformat()
+        amount_added = amount // rate
+        with self._lock, self._conn:
+            self._conn.execute(
+                'INSERT INTO exchange_orders(order_id, tg_id, amount, amount_added, rate, status,'
+                ' transaction_id, created_at, expires_at) VALUES(?,?,?,?,?,?,?,?,?)',
+                (order_id, tg_id, amount, amount_added, rate, 'created', None, created_at, expires_at),
+            )
+        return order_id
+
+    def claim_order(self, order_id: str, tg_id: int) -> Optional[Dict]:
+        """仅一次领取未过期且属于该用户的订单。"""
+        now = datetime.now().isoformat()
+        with self._lock, self._conn:
+            cursor = self._conn.execute(
+                "UPDATE exchange_orders SET status='executing'"
+                " WHERE order_id=? AND tg_id=? AND status='created' AND expires_at>?",
+                (order_id, tg_id, now),
+            )
+            if cursor.rowcount != 1:
+                return None
+            row = self._conn.execute(
+                'SELECT * FROM exchange_orders WHERE order_id=?', (order_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def finish_order(self, order_id: str, transaction_id: Optional[str]) -> None:
+        with self._lock, self._conn:
+            cursor = self._conn.execute(
+                "UPDATE exchange_orders SET status='done', transaction_id=?"
+                " WHERE order_id=? AND status='executing'",
+                (transaction_id, order_id),
+            )
+            if cursor.rowcount != 1:
+                raise RuntimeError('待完成订单不存在或状态已变化')
+
+    def cancel_order(self, order_id: str, tg_id: int) -> bool:
+        with self._lock, self._conn:
+            cursor = self._conn.execute(
+                "UPDATE exchange_orders SET status='cancelled'"
+                " WHERE order_id=? AND tg_id=? AND status='created'",
+                (order_id, tg_id),
+            )
+        return cursor.rowcount == 1
+
+    def get_order(self, order_id: str) -> Optional[Dict]:
+        with self._lock:
+            row = self._conn.execute(
+                'SELECT * FROM exchange_orders WHERE order_id=?', (order_id,),
+            ).fetchone()
+        return dict(row) if row else None
 
     def record_exchange(self, tg_id: int, sutang_change: int, mitang_change: int,
                         sutang_before: int = None, sutang_after: int = None,

@@ -6,6 +6,7 @@
 - 复用同一个 aiohttp.ClientSession(连接池),不再每次请求新建 session。
 """
 import aiohttp
+import asyncio
 import logging
 import configparser
 import os
@@ -23,6 +24,20 @@ class CreditUpdateStatus(Enum):
     SUCCESS = 'success'
     FAILED = 'failed'
     UNKNOWN = 'unknown'
+
+
+class CreditQueryStatus(Enum):
+    OK = 'ok'
+    NOT_BOUND = 'not_bound'
+    UNAVAILABLE = 'unavailable'
+    INVALID = 'invalid'
+
+
+@dataclass(frozen=True)
+class CreditQueryResult:
+    status: CreditQueryStatus
+    credit: Optional[int] = None
+    reason: str = ''
 
 
 @dataclass(frozen=True)
@@ -54,6 +69,11 @@ class CreditAPIClient:
         )
         if 200 in self.definite_failure_codes:
             raise ValueError('definite_failure_codes 不能包含成功码 200')
+        self.not_bound_codes = frozenset(
+            int(code.strip())
+            for code in cfg[section].get('not_bound_codes', '').split(',')
+            if code.strip()
+        )
         self._session: Optional[aiohttp.ClientSession] = None
 
     def _session_or_create(self) -> aiohttp.ClientSession:
@@ -65,23 +85,64 @@ class CreditAPIClient:
         if self._session is not None and not self._session.closed:
             await self._session.close()
 
-    async def get_user_credit(self, tg_id: int) -> Optional[int]:
+    def _safe_reason(self, reason: str) -> str:
+        """避免上游文案意外回显配置中的 token。"""
+        if self.api_token:
+            return reason.replace(self.api_token, '[已隐藏]')
+        return reason
+
+    async def get_user_credit(self, tg_id: int) -> CreditQueryResult:
         try:
             url = f"{self.base_url}/user/user_info"
             session = self._session_or_create()
             async with session.get(url, params={"token": self.api_token, "tg": str(tg_id)}) as resp:
                 logger.info("%s get_user_credit tg=%s status=%s", self.server_type, tg_id, resp.status)
-                if resp.status == 200:
+                if resp.status != 200:
+                    logger.warning("%s 查询积分 HTTP %s", self.server_type, resp.status)
+                    return CreditQueryResult(CreditQueryStatus.UNAVAILABLE, reason=f'HTTP {resp.status}')
+                try:
                     data = await resp.json()
-                    if data.get("code") == 200:
-                        return data["data"]["iv"]
-                    logger.error("%s API 返回错误: %s", self.server_type, data.get("message"))
-                else:
-                    logger.error("%s HTTP %s", self.server_type, resp.status)
-                return None
+                except (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError,
+                        asyncio.TimeoutError, OSError) as e:
+                    logger.warning("%s 查询积分响应读取中断，异常类型=%s", self.server_type, type(e).__name__)
+                    return CreditQueryResult(CreditQueryStatus.UNAVAILABLE, reason='积分服务响应中断')
+                except Exception:
+                    logger.warning("%s 查询积分响应无法解析为 JSON", self.server_type)
+                    return CreditQueryResult(CreditQueryStatus.INVALID, reason='响应不是有效 JSON')
+
+                if not isinstance(data, dict):
+                    return CreditQueryResult(CreditQueryStatus.INVALID, reason='响应结构异常')
+                code = data.get('code')
+                if type(code) is not int:
+                    return CreditQueryResult(CreditQueryStatus.INVALID, reason='业务码格式异常')
+                if code == 200:
+                    balance_data = data.get('data')
+                    if not isinstance(balance_data, dict) or 'iv' not in balance_data:
+                        return CreditQueryResult(CreditQueryStatus.INVALID, reason='响应缺少积分余额')
+                    credit = balance_data['iv']
+                    if type(credit) is not int or credit < 0:
+                        return CreditQueryResult(CreditQueryStatus.INVALID, reason='积分余额格式异常')
+                    return CreditQueryResult(CreditQueryStatus.OK, credit=credit)
+                if code in self.not_bound_codes:
+                    message = data.get('message', '')
+                    if not isinstance(message, str):
+                        message = ''
+                    detail = self._safe_reason(message.strip())[:120]
+                    reason = f'尚未注册或绑定{": " + detail if detail else ""}'
+                    return CreditQueryResult(CreditQueryStatus.NOT_BOUND, reason=reason)
+                message = data.get('message', '')
+                if not isinstance(message, str):
+                    message = ''
+                message = self._safe_reason(message.strip())[:120]
+                reason = f'业务码 {code}' + (f'：{message}' if message else '')
+                return CreditQueryResult(CreditQueryStatus.INVALID, reason=reason)
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
+            # 请求 URL 含 token，日志仅记录异常类型。
+            logger.warning("%s 查询积分暂不可用，异常类型=%s", self.server_type, type(e).__name__)
+            return CreditQueryResult(CreditQueryStatus.UNAVAILABLE, reason='积分服务暂时不可用')
         except Exception as e:
-            logger.error("%s get_user_credit 异常: %s", self.server_type, e)
-            return None
+            logger.error("%s 查询积分发生异常，异常类型=%s", self.server_type, type(e).__name__)
+            return CreditQueryResult(CreditQueryStatus.INVALID, reason='查询响应异常')
 
     async def update_user_credit(self, tg_id: int, credit_change: int) -> CreditUpdateResult:
         try:
