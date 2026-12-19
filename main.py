@@ -215,42 +215,54 @@ async def send_group_notification(context: ContextTypes.DEFAULT_TYPE, user_id: i
 # --- 共享 UI 片段(去掉重复) ---
 def main_menu_markup() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("📊 查询积分", callback_data='query')],
-        [InlineKeyboardButton("🔄 开始兑换", callback_data='show_exchange')],
-        [InlineKeyboardButton("📜 查看历史", callback_data='history')],
-        [InlineKeyboardButton("📖 获取帮助", callback_data='help')],
+        [
+            InlineKeyboardButton("📊 查询积分", callback_data='query'),
+            InlineKeyboardButton("🔄 开始兑换", callback_data='show_exchange'),
+        ],
+        [
+            InlineKeyboardButton("📜 查看历史", callback_data='history'),
+            InlineKeyboardButton("📖 获取帮助", callback_data='help'),
+        ],
     ])
 
 
 def main_menu_text(user) -> str:
-    return (f"你好 {user.mention_html()}！\n\n"
-            "欢迎使用积分兑换机器人。\n"
-            "⚠️ <b>注意：本系统仅支持单向兑换</b>\n"
-            "🍬 酥糖服(酥值) → 🍯 蜜糖服(蜜糖值)\n\n"
-            "📌 <b>可用命令：</b>\n"
-            "/query - 查询你在两个服的积分\n"
-            "/exchange - 点击按钮或输入数量进行兑换\n"
-            "/history - 查看最近的交易记录\n"
-            "/help - 获取帮助信息")
+    return (
+        f"👋 老哥好，{user.mention_html()}！\n\n"
+        "🍬 酥糖服(酥值) → 🍯 蜜糖服(蜜糖值)，只支持单向兑换。\n"
+        f"比例给你摆这儿了：<code>{EXCHANGE_RATE}</code> 酥值 = 1 蜜糖值。\n\n"
+        "想查积分、整兑换还是看历史，点按钮开始 👇"
+    )
 
 
 def help_message() -> str:
-    return ("📖 <b>帮助信息 - 单向兑换系统</b>\n\n"
-            "⚠️ <b>重要说明：</b>本系统仅支持从酥糖服兑换到蜜糖服\n"
-            "🍬 酥糖服(酥值) → 🍯 蜜糖服(蜜糖值)\n"
-            "反向兑换(蜜糖→酥糖)暂不支持！\n\n"
-            f"<b>兑换比例:</b> {EXCHANGE_RATE} 酥值 = 1 蜜糖值\n\n"
-            "<b>命令详解:</b>\n"
-            "1. <code>/exchange</code> - 显示快捷兑换按钮\n"
-            "2. <code>/history</code> - 查看最近 10 条兑换记录\n"
-            "3. <code>/query</code> - 查询两个服的当前积分")
+    return (
+        "📖 <b>老哥帮助信息</b>\n\n"
+        "兑换就这一条路：🍬 酥糖服(酥值) → 🍯 蜜糖服(蜜糖值)。\n"
+        "蜜糖值不能反向换回酥值，下单前瞅准方向。\n"
+        f"比例：<code>{EXCHANGE_RATE}</code> 酥值 = 1 蜜糖值；"
+        f"单次上限 <code>{MAX_EXCHANGE_AMOUNT}</code> 酥值。\n"
+        "自定义金额必须是正整数，而且是兑换比例的整数倍。\n\n"
+        "<b>命令也给你备好了：</b>\n"
+        "<code>/start</code> - 回主菜单\n"
+        "<code>/query</code> - 查询两服积分\n"
+        "<code>/exchange</code> - 开始兑换\n"
+        "<code>/history</code> - 查看最近 10 条记录\n"
+        "<code>/status</code> - 查看兑换规则\n"
+        "<code>/cancel</code> - 取消自定义输入"
+    )
 
 
 def query_result_markup() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔄 开始兑换", callback_data='show_exchange')],
-        [InlineKeyboardButton("📜 查看历史", callback_data='history')],
-        [InlineKeyboardButton("🔙 返回主菜单", callback_data='back_to_main')],
+        [
+            InlineKeyboardButton("🔄 开始兑换", callback_data='show_exchange'),
+            InlineKeyboardButton("📜 查看历史", callback_data='history'),
+        ],
+        [
+            InlineKeyboardButton("🔃 刷新积分", callback_data='query'),
+            InlineKeyboardButton("🔙 返回主菜单", callback_data='back_to_main'),
+        ],
     ])
 
 
@@ -261,20 +273,34 @@ def _query_side_lines(server_name: str, unit: str, result) -> str:
     """
     if isinstance(result, CreditQueryResult) and result.status is CreditQueryStatus.OK:
         icon = '🍬' if server_name == '酥糖服' else '🍯'
-        return f"{icon} <b>{server_name}</b>\n   {unit}: <code>{result.credit}</code>"
+        return (
+            f"{icon} <b>{server_name}</b>\n"
+            f"├ {unit}: <code>{escape(str(result.credit))}</code>\n"
+            "└ 状态：✅ 查询正常"
+        )
     status = result.status if isinstance(result, CreditQueryResult) else CreditQueryStatus.INVALID
     if status is CreditQueryStatus.NOT_BOUND:
-        return f"❌ <b>{server_name}</b>\n   尚未注册或绑定账号"
+        return (
+            f"🔗 <b>{server_name}</b>\n"
+            "├ 状态：尚未注册或绑定账号\n"
+            "└ 先去对应服完成绑定，再来兑换"
+        )
     if status is CreditQueryStatus.UNAVAILABLE:
-        text = "暂时不可用，请稍后重试"
-    else:
-        text = "数据异常，请联系管理员"
-    return f"⚠️ <b>{server_name}</b>\n   {text}"
+        return (
+            f"⚠️ <b>{server_name}</b>\n"
+            "├ 状态：暂时不可用\n"
+            "└ 请稍后重试，这边还没查到余额"
+        )
+    return (
+        f"⚠️ <b>{server_name}</b>\n"
+        "├ 状态：数据异常\n"
+        "└ 请联系管理员排查，这边无法确认余额"
+    )
 
 
 def query_message(sutang_points, mitang_points) -> str:
     parts = [
-        "📊 <b>您的积分信息</b>\n\n",
+        "📊 <b>老哥，两服积分给你瞅瞅</b>\n\n",
         _query_side_lines('酥糖服', '酥值', sutang_points),
         "\n\n",
         _query_side_lines('蜜糖服', '蜜糖值', mitang_points),
@@ -287,24 +313,42 @@ def query_message(sutang_points, mitang_points) -> str:
     )
     if both_ok:
         parts.append(
-            f"\n\n💰 <b>可兑换数量</b>\n   最多可兑换 <code>{sutang_points.credit // EXCHANGE_RATE}</code> 蜜糖值"
+            f"\n\n✨ <b>预计可兑换 <code>{sutang_points.credit // EXCHANGE_RATE}</code> 蜜糖值</b>\n"
+            "按当前酥值估算，实际以兑换时的校验为准。"
         )
     elif not isinstance(sutang_points, CreditQueryResult) or sutang_points.status is not CreditQueryStatus.OK:
-        parts.append("\n\n⚠️ 酥糖服积分正常查询后才能进行兑换")
+        parts.append("\n\n⚠️ 酥糖服查询正常后才能兑换，老哥先处理上面的状态。")
     if (
         isinstance(sutang_points, CreditQueryResult)
         and isinstance(mitang_points, CreditQueryResult)
         and sutang_points.status is CreditQueryStatus.NOT_BOUND
         and mitang_points.status is CreditQueryStatus.NOT_BOUND
     ):
-        parts.append("\n请先在相应服务器绑定账号后再使用兑换功能。")
+        parts.append("\n两边都绑定好后，就能回来查积分、整兑换。")
     return ''.join(parts)
+
+
+def history_result_markup() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("🔄 开始兑换", callback_data='show_exchange'),
+            InlineKeyboardButton("📊 查询积分", callback_data='query'),
+        ],
+        [
+            InlineKeyboardButton("🔃 刷新历史", callback_data='history'),
+            InlineKeyboardButton("🔙 返回主菜单", callback_data='back_to_main'),
+        ],
+    ])
 
 
 def history_message(records, stats) -> str:
     if not records:
-        return "📜 <b>交易记录</b>\n\n暂无交易记录。\n使用 /exchange 开始兑换！"
-    parts = ["📜 <b>最近交易记录</b>\n\n"]
+        return (
+            "📜 <b>老哥的兑换小账本</b>\n\n"
+            "账本还空着，第一单等你安排。\n"
+            "点下面的「开始兑换」选金额；还没绑定两服账号的话，先去绑定再来。"
+        )
+    parts = ["📜 <b>老哥的兑换小账本</b>\n最近的记录给你摆这儿了：\n\n"]
     for i, r in enumerate(records, 1):
         ts = datetime.fromisoformat(r['timestamp']).strftime('%m-%d %H:%M')
         label = exchange_record_status(r)
@@ -313,14 +357,14 @@ def history_message(records, stats) -> str:
         else:
             parts.append(f"{i}. {ts} {label}\n\n")
     if stats['total_exchanges'] > 0:
-        parts.append(f"📊 <b>统计</b>\n总兑换次数: {stats['total_exchanges']}\n"
-                     f"累计兑换: {abs(stats['total_sutang'])}酥值 → {stats['total_mitang']}蜜糖值")
+        parts.append(f"📊 <b>成功兑换小结</b>\n成功兑换次数: {stats['total_exchanges']}\n"
+                     f"累计成功兑换: {abs(stats['total_sutang'])}酥值 → {stats['total_mitang']}蜜糖值")
     return "".join(parts)
 
 
 async def fetch_and_format_history(tg_id: int, limit: int = 10) -> str:
     if not history_db:
-        return "❌ 历史记录功能暂时不可用"
+        return "❌ 历史记录暂时不可用，老哥稍后再试或联系管理员。"
     records = history_db.get_user_history(tg_id, limit=limit)
     stats = history_db.get_statistics(tg_id)
     return history_message(records, stats)
@@ -329,15 +373,11 @@ async def fetch_and_format_history(tg_id: int, limit: int = 10) -> str:
 # --- 兑换 UI ---
 def exchange_menu_text() -> str:
     return (
-        "🔄 <b>积分兑换</b>\n\n"
-        "⚠️ 单向兑换：🍬 酥糖服(酥值) → 🍯 蜜糖服(蜜糖值)\n"
-        f"比例: <code>{EXCHANGE_RATE}</code> 酥值 = 1 蜜糖值\n"
-        f"单次上限: <code>{MAX_EXCHANGE_AMOUNT}</code> 酥值\n\n"
-        "快捷金额（支出酥值 → 到账蜜糖值）：\n"
-        f"• {EXCHANGE_RATE * 20} 酥值 → 20 蜜糖值\n"
-        f"• {EXCHANGE_RATE * 100} 酥值 → 100 蜜糖值\n"
-        f"• {EXCHANGE_RATE * 200} 酥值 → 200 蜜糖值\n\n"
-        "请选择快捷金额，或点击“自定义数量”输入其他金额："
+        "🍬➡️🍯 <b>老哥，想整多少？</b>\n\n"
+        f"比例给你摆这儿了：<code>{EXCHANGE_RATE}</code> 酥值 = 1 蜜糖值\n"
+        "方向：🍬 酥糖服(酥值) → 🍯 蜜糖服(蜜糖值)，只能单向兑换\n"
+        f"单次上限：<code>{MAX_EXCHANGE_AMOUNT}</code> 酥值\n\n"
+        "想整哪个直接点，也可以自定义；确认前还能再瞅一眼金额。"
     )
 
 
@@ -355,8 +395,10 @@ def exchange_markup() -> InlineKeyboardMarkup:
             f"{EXCHANGE_RATE * 200} 酥值 → 200 蜜糖值",
             callback_data=f'exchange:{EXCHANGE_RATE * 200}',
         )],
-        [InlineKeyboardButton("🔢 自定义数量", callback_data='custom_amount')],
-        [InlineKeyboardButton("🔙 返回主菜单", callback_data='back_to_main')],
+        [
+            InlineKeyboardButton("🔢 自定义数量", callback_data='custom_amount'),
+            InlineKeyboardButton("🔙 返回主菜单", callback_data='back_to_main'),
+        ],
     ])
 
 
@@ -367,17 +409,22 @@ def back_to_main_markup() -> InlineKeyboardMarkup:
 
 
 def back_to_exchange_markup() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔙 返回兑换菜单", callback_data='show_exchange')],
-        [InlineKeyboardButton("🔙 返回主菜单", callback_data='back_to_main')],
-    ])
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("🔙 返回兑换菜单", callback_data='show_exchange'),
+        InlineKeyboardButton("🔙 返回主菜单", callback_data='back_to_main'),
+    ]])
 
 
 def exchange_result_markup() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔁 再次兑换", callback_data='show_exchange')],
-        [InlineKeyboardButton("📊 查询积分", callback_data='query')],
-        [InlineKeyboardButton("🔙 主菜单", callback_data='back_to_main')],
+        [
+            InlineKeyboardButton("🔁 再次兑换", callback_data='show_exchange'),
+            InlineKeyboardButton("📊 查询积分", callback_data='query'),
+        ],
+        [
+            InlineKeyboardButton("📜 查看历史", callback_data='history'),
+            InlineKeyboardButton("🔙 返回主菜单", callback_data='back_to_main'),
+        ],
     ])
 
 
@@ -385,12 +432,12 @@ def exchange_confirmation(order_id: str, amount: int, rate: int) -> Tuple[str, I
     """快捷与自定义共用的确认页；确认凭据是订单号而不是金额。"""
     amount_added = amount // rate
     text = (
-        "⚠️ <b>请确认兑换信息</b>\n\n"
-        f"您将兑换 <code>{amount}</code> 酥值\n"
-        f"您将获得 <code>{amount_added}</code> 蜜糖值\n\n"
-        "🍬 酥糖服 → 🍯 蜜糖服\n"
-        f"比例: {rate}:1\n"
-        "⏱ 本确认 10 分钟内有效，确认后不可重复提交。\n\n请确认您的操作："
+        "🧾 <b>老哥，瞅一眼金额对不对</b>\n\n"
+        f"💸 <b>支出</b>：<code>{amount}</code> 酥值\n"
+        f"🍯 <b>到账</b>：<code>{amount_added}</code> 蜜糖值\n"
+        "🔁 <b>方向</b>：🍬 酥糖服 → 🍯 蜜糖服\n"
+        f"⚖️ <b>比例</b>：<code>{rate}</code> 酥值 = 1 蜜糖值\n\n"
+        "⏱ 这份确认 10 分钟内有效；确认后不可重复提交，瞅准了再点。"
     )
     keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton("✅ 确认兑换", callback_data=f'confirm_exchange:{order_id}'),
@@ -401,12 +448,16 @@ def exchange_confirmation(order_id: str, amount: int, rate: int) -> Tuple[str, I
 
 
 def custom_amount_prompt() -> str:
+    example_amount = EXCHANGE_RATE * 10
     return (
-        "🔢 请输入要兑换的酥值数量：\n"
+        "🔢 <b>老哥，输入要支出的酥值</b>\n"
+        "规矩很简单：\n"
         "• 必须是正整数\n"
         f"• 必须是 <code>{EXCHANGE_RATE}</code> 的整数倍（{EXCHANGE_RATE} 酥值 = 1 蜜糖值）\n"
         f"• 单次不能超过 <code>{MAX_EXCHANGE_AMOUNT}</code> 酥值\n\n"
-        "输入 /cancel 或点击“取消输入”可随时取消。"
+        f"比如输入 <code>{example_amount}</code>，就是支出 {example_amount} 酥值，"
+        f"到账 {example_amount // EXCHANGE_RATE} 蜜糖值。\n"
+        "输完直接发；想取消就点下面按钮，或发 /cancel。"
     )
 
 
@@ -414,6 +465,61 @@ def custom_amount_markup() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("🚫 取消输入", callback_data='cancel_custom_input')],
     ])
+
+
+def format_exchange_result(success: bool, message: str, order: Optional[dict]) -> str:
+    """只用已校验订单格式化结果；订单金额异常时原样返回数据层消息。"""
+    if not isinstance(order, dict):
+        return message
+    try:
+        amount = order['amount']
+        amount_added = order['amount_added']
+    except KeyError:
+        return message
+    if (
+        type(amount) is not int or type(amount_added) is not int
+        or amount <= 0 or amount_added <= 0
+    ):
+        return message
+
+    if success:
+        return (
+            "🎉 <b>兑换成功啦，妥了老哥！</b>\n\n"
+            f"💸 <b>支出</b>：<code>{amount}</code> 酥值\n"
+            f"🍯 <b>到账</b>：<code>{amount_added}</code> 蜜糖值\n\n"
+            "这单稳了，可以点「查询积分」瞅一眼余额。"
+        )
+
+    amount_lines = (
+        "<b>本次申请</b>\n"
+        f"支出 <code>{amount}</code> 酥值 → 预计到账 <code>{amount_added}</code> 蜜糖值"
+    )
+    # message 已遵循 perform_exchange 的 HTML 契约；保留原文，避免隐藏失败原因或重复转义。
+    if '需要管理员核对' in message or '交易编号：' in message:
+        return (
+            "⚠️ <b>兑换待核对</b>\n\n"
+            f"{amount_lines}\n\n"
+            f"<b>结果详情</b>\n{message}\n\n"
+            "先别重复兑换，把上面的交易编号发给管理员；核对完成前不要再次提交。"
+        )
+    if '已退回酥值' in message:
+        return (
+            "↩️ <b>兑换失败，酥值已退回</b>\n\n"
+            f"{amount_lines}\n\n"
+            f"<b>结果详情</b>\n{message}"
+        )
+    if '已失效或已提交' in message or '无效的兑换订单' in message:
+        return (
+            "⚠️ <b>这份确认已失效</b>\n\n"
+            f"{amount_lines}\n\n"
+            f"<b>结果详情</b>\n{message}\n\n"
+            "先别重复点旧按钮；需要兑换就回菜单重新生成确认。"
+        )
+    return (
+        "❌ <b>这次没换成</b>\n\n"
+        f"{amount_lines}\n\n"
+        f"<b>结果详情</b>\n{message}"
+    )
 
 
 # --- 核心业务 ---
@@ -524,7 +630,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 async def query_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     tg_id = update.effective_user.id
     # 命令入口同样只产生一条消息：先 loading，再原地替换为结果。
-    loading = await update.message.reply_html("⏳ 正在查询您的积分，请稍候...")
+    loading = await update.message.reply_html("⏳ 老哥稍等，正在查询两服积分...")
     sutang_points, mitang_points = await get_user_points(tg_id)
     await loading.edit_text(
         query_message(sutang_points, mitang_points),
@@ -534,7 +640,9 @@ async def query_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 async def history_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     tg_id = update.effective_user.id
-    await update.message.reply_html(await fetch_and_format_history(tg_id))
+    await update.message.reply_html(
+        await fetch_and_format_history(tg_id), reply_markup=history_result_markup(),
+    )
 
 
 async def admin_history_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -716,11 +824,12 @@ async def exchange_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_html(
-        "🔧 <b>兑换系统状态</b>\n\n"
-        f"🍬→🍯 兑换比例: {EXCHANGE_RATE}:1\n"
-        "📊 兑换方向: 酥糖服 → 蜜糖服\n"
-        "⚠️ 状态: 单向兑换（仅支持酥糖换蜜糖）\n\n"
-        "使用 /exchange 选择按钮或输入数量进行兑换")
+        "🔧 <b>兑换规则，给老哥摆这儿</b>\n\n"
+        f"⚖️ 兑换比例：<code>{EXCHANGE_RATE}</code> 酥值 = 1 蜜糖值\n"
+        "🔁 兑换方向：🍬 酥糖服 → 🍯 蜜糖服\n"
+        "⚠️ 当前只支持单向兑换，蜜糖值不能反向换回酥值。\n\n"
+        "想整一笔就发 /exchange；先查余额就发 /query。"
+    )
 
 
 # --- 按钮回调 ---
@@ -745,7 +854,7 @@ async def _created_order_for_callback(tg_id: int, order_id: str, query):
     """
     if not history_db:
         await query.edit_message_text(
-            "❌ 交易存储不可用，请稍后重试。",
+            "❌ 交易存储不可用，老哥请稍后重试，先别重复点。",
             reply_markup=back_to_exchange_markup(), parse_mode='HTML',
         )
         return None
@@ -754,13 +863,13 @@ async def _created_order_for_callback(tg_id: int, order_id: str, query):
     except Exception as e:
         logger.warning('读取订单 %s 失败: %s', order_id, e)
         await query.edit_message_text(
-            "❌ 交易存储不可用，请稍后重试。",
+            "❌ 交易存储不可用，老哥请稍后重试，先别重复点。",
             reply_markup=back_to_exchange_markup(), parse_mode='HTML',
         )
         return None
     if not order or order.get('tg_id') != tg_id:
         await query.edit_message_text(
-            "❌ 无效的兑换订单。", reply_markup=back_to_exchange_markup(),
+            "❌ 无效的兑换订单，老哥回兑换菜单重新发起。", reply_markup=back_to_exchange_markup(),
         )
         return None
     if order.get('status') != 'created':
@@ -771,22 +880,27 @@ async def _created_order_for_callback(tg_id: int, order_id: str, query):
 
 async def _handle_confirm_exchange(query, tg_id: int, order_id: str, context) -> int:
     if not order_id:
-        await query.edit_message_text("❌ 无效的确认数据。", reply_markup=back_to_exchange_markup())
+        await query.edit_message_text(
+            "❌ 无效的确认数据，老哥回兑换菜单重新选。", reply_markup=back_to_exchange_markup(),
+        )
         return ConversationHandler.END
     async with await _order_lock(order_id):
         order = await _created_order_for_callback(tg_id, order_id, query)
         if order is None:
             return ConversationHandler.END
-        await query.edit_message_text("⏳ 正在处理兑换，请稍候...")
+        await query.edit_message_text("⏳ 正在处理兑换，老哥稍等，别重复点...")
         success, message = await perform_exchange(tg_id, order_id, context)
+        result_text = format_exchange_result(success, message, order)
         # 锁一直持有到最终消息写完，后到的确认/取消只能看到非 created 状态。
-        await query.edit_message_text(message, reply_markup=exchange_result_markup(), parse_mode='HTML')
+        await query.edit_message_text(result_text, reply_markup=exchange_result_markup(), parse_mode='HTML')
     return ConversationHandler.END
 
 
 async def _handle_cancel_exchange(query, tg_id: int, order_id: str) -> int:
     if not order_id:
-        await query.edit_message_text("❌ 无效的取消数据。", reply_markup=back_to_exchange_markup())
+        await query.edit_message_text(
+            "❌ 无效的取消数据，老哥回兑换菜单重新选。", reply_markup=back_to_exchange_markup(),
+        )
         return ConversationHandler.END
     async with await _order_lock(order_id):
         order = await _created_order_for_callback(tg_id, order_id, query)
@@ -794,7 +908,10 @@ async def _handle_cancel_exchange(query, tg_id: int, order_id: str) -> int:
             return ConversationHandler.END
         cancelled = await db_cancel_order(tg_id, order_id)
         # 取消后订单已不再 created；锁内原子取消失败的场景仍给出明确返回路径。
-        text = "🚫 兑换已取消。" if cancelled else "⚠️ 订单已失效或已提交，无法取消，请重新发起兑换。"
+        text = (
+            "✅ 兑换已取消，没扣款，放心。" if cancelled
+            else "⚠️ 订单已失效或已提交，无法取消。老哥先瞅一眼兑换结果，别重复提交。"
+        )
         await query.edit_message_text(text, reply_markup=back_to_exchange_markup())
     return ConversationHandler.END
 
@@ -817,7 +934,7 @@ async def button_callback_handler(update: Update, context: ContextTypes.DEFAULT_
         return ConversationHandler.END
 
     if action == 'query':
-        await query.edit_message_text("⏳ 正在查询您的积分，请稍候...")
+        await query.edit_message_text("⏳ 老哥稍等，正在查询两服积分...")
         sutang_points, mitang_points = await get_user_points(tg_id)
         await query.edit_message_text(
             query_message(sutang_points, mitang_points),
@@ -826,7 +943,10 @@ async def button_callback_handler(update: Update, context: ContextTypes.DEFAULT_
         return ConversationHandler.END
 
     if action == 'history':
-        await query.edit_message_text(await fetch_and_format_history(tg_id), reply_markup=main_menu_markup(), parse_mode='HTML')
+        await query.edit_message_text(
+            await fetch_and_format_history(tg_id),
+            reply_markup=history_result_markup(), parse_mode='HTML',
+        )
         return ConversationHandler.END
 
     if action == 'show_exchange':
@@ -838,7 +958,10 @@ async def button_callback_handler(update: Update, context: ContextTypes.DEFAULT_
         return ConversationHandler.END
 
     if action == 'cancel_custom_input':
-        await query.edit_message_text("🚫 已取消输入。", reply_markup=main_menu_markup())
+        await query.edit_message_text(
+            "🚫 已取消输入，没创建兑换订单。老哥想整别的直接点。",
+            reply_markup=main_menu_markup(),
+        )
         return ConversationHandler.END
 
     if action.startswith('confirm_exchange:'):
@@ -851,7 +974,9 @@ async def button_callback_handler(update: Update, context: ContextTypes.DEFAULT_
         try:
             amount = int(action.split(':')[1])
         except (ValueError, IndexError):
-            await query.edit_message_text("❌ 无效的按钮数据。", reply_markup=back_to_exchange_markup())
+            await query.edit_message_text(
+                "❌ 无效的按钮数据，老哥回兑换菜单重新选。", reply_markup=back_to_exchange_markup(),
+            )
             return ConversationHandler.END
         order_id, error = await db_create_order(tg_id, amount, EXCHANGE_RATE)
         if order_id is None:
@@ -864,7 +989,10 @@ async def button_callback_handler(update: Update, context: ContextTypes.DEFAULT_
         await query.edit_message_text(text, reply_markup=keyboard, parse_mode='HTML')
         return ConversationHandler.END
 
-    await query.edit_message_text("❌ 未知操作。", reply_markup=back_to_main_markup())
+    await query.edit_message_text(
+        "🤔 未知操作：这个按钮可能已经过期，老哥回主菜单重新点。",
+        reply_markup=back_to_main_markup(),
+    )
     return ConversationHandler.END
 
 
@@ -881,7 +1009,7 @@ async def handle_custom_amount(update: Update, context: ContextTypes.DEFAULT_TYP
     # 无效输入一律提示完整约束，方便用户直接改正。
     if amount is None or amount <= 0 or amount % EXCHANGE_RATE != 0 or amount > MAX_EXCHANGE_AMOUNT:
         await update.message.reply_text(
-            "❌ 输入无效。\n\n" + custom_amount_prompt(),
+            "😅 这串金额不对，老哥按下面的规矩再发一次：\n\n" + custom_amount_prompt(),
             reply_markup=custom_amount_markup(), parse_mode='HTML',
         )
         return WAITING_FOR_CUSTOM_AMOUNT
@@ -899,7 +1027,10 @@ async def handle_custom_amount(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    await update.message.reply_html("🚫 操作已取消。\n\n" + main_menu_text(update.effective_user), reply_markup=main_menu_markup())
+    await update.message.reply_html(
+        "🚫 操作已取消，没扣款，放心。\n\n" + main_menu_text(update.effective_user),
+        reply_markup=main_menu_markup(),
+    )
     return ConversationHandler.END
 
 
@@ -931,7 +1062,8 @@ def _exit_conversation_on_command(handler):
 async def unknown_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """自定义输入等待中收到未知命令：明确退出等待，不把后续数字当金额。"""
     await update.message.reply_text(
-        "已退出自定义输入。", reply_markup=back_to_main_markup(),
+        "已退出自定义输入，没创建兑换订单。老哥重新点入口就行。",
+        reply_markup=back_to_main_markup(),
     )
     return ConversationHandler.END
 

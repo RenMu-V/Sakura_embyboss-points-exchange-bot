@@ -123,12 +123,52 @@ def _callbacks(markup):
     return [button.callback_data for row in markup.inline_keyboard for button in row]
 
 
+class MainMenuTests(unittest.TestCase):
+    def test_main_menu_is_compact_2x2_with_unchanged_callbacks(self):
+        markup = main.main_menu_markup()
+        self.assertEqual([len(row) for row in markup.inline_keyboard], [2, 2])
+        self.assertEqual(
+            _callbacks(markup), ['query', 'show_exchange', 'history', 'help'],
+        )
+
+    def test_main_menu_is_short_friendly_and_points_to_buttons(self):
+        user = MagicMock()
+        user.mention_html.return_value = '<a href="tg://user?id=789">测试老哥</a>'
+        text = main.main_menu_text(user)
+        self.assertIn('老哥好', text)
+        self.assertIn('酥糖服(酥值) → 🍯 蜜糖服(蜜糖值)', text)
+        self.assertIn('比例给你摆这儿了', text)
+        self.assertIn('点按钮开始', text)
+        self.assertIn('<a href="tg://user?id=789">测试老哥</a>', text)
+        for command in ('/query', '/exchange', '/history', '/help'):
+            self.assertNotIn(command, text)
+
+
+class NavigationMarkupTests(unittest.TestCase):
+    def test_query_history_and_result_navigation_are_compact_2x2(self):
+        cases = (
+            (main.query_result_markup(), ['show_exchange', 'history', 'query', 'back_to_main']),
+            (main.history_result_markup(), ['show_exchange', 'query', 'history', 'back_to_main']),
+            (main.exchange_result_markup(), ['show_exchange', 'query', 'history', 'back_to_main']),
+        )
+        for markup, expected_callbacks in cases:
+            with self.subTest(callbacks=expected_callbacks):
+                self.assertEqual([len(row) for row in markup.inline_keyboard], [2, 2])
+                self.assertEqual(_callbacks(markup), expected_callbacks)
+                self.assertEqual(markup.inline_keyboard[-1][-1].text, '🔙 返回主菜单')
+
+    def test_back_to_exchange_and_main_share_one_row(self):
+        markup = main.back_to_exchange_markup()
+        self.assertEqual([len(row) for row in markup.inline_keyboard], [2])
+        self.assertEqual(_callbacks(markup), ['show_exchange', 'back_to_main'])
+
+
 class QueryMessageTests(unittest.TestCase):
     def test_both_ok_shows_balances_and_exchangeable(self):
         text = main.query_message(_ok(1000), _ok(50))
         self.assertIn('酥值: <code>1000</code>', text)
         self.assertIn('蜜糖值: <code>50</code>', text)
-        self.assertIn('可兑换数量', text)
+        self.assertIn('预计可兑换', text)
         self.assertIn(f'<code>{1000 // main.EXCHANGE_RATE}</code>', text)
 
     def test_not_bound_is_not_an_error(self):
@@ -137,7 +177,7 @@ class QueryMessageTests(unittest.TestCase):
             CreditQueryResult(CreditQueryStatus.NOT_BOUND),
         )
         self.assertIn('尚未注册或绑定', text)
-        self.assertNotIn('可兑换数量', text)
+        self.assertNotIn('预计可兑换', text)
         self.assertNotIn('数据异常', text)
         self.assertNotIn('暂时不可用', text)
 
@@ -148,7 +188,7 @@ class QueryMessageTests(unittest.TestCase):
         self.assertIn('暂时不可用', text)
         self.assertIn('请稍后', text)
         self.assertNotIn('未绑定', text)
-        self.assertNotIn('可兑换数量', text)
+        self.assertNotIn('预计可兑换', text)
         self.assertIn('蜜糖值: <code>50</code>', text)
 
     def test_invalid_is_not_misreported_as_not_bound(self):
@@ -158,13 +198,13 @@ class QueryMessageTests(unittest.TestCase):
         self.assertIn('数据异常', text)
         self.assertIn('联系管理员', text)
         self.assertNotIn('未绑定', text)
-        self.assertNotIn('可兑换数量', text)
+        self.assertNotIn('预计可兑换', text)
 
     def test_abnormal_result_type_treated_as_invalid(self):
         text = main.query_message(None, _ok(50))
         self.assertIn('数据异常', text)
         self.assertNotIn('未绑定', text)
-        self.assertNotIn('可兑换数量', text)
+        self.assertNotIn('预计可兑换', text)
 
     def test_upstream_reason_is_not_leaked_to_users(self):
         text = main.query_message(
@@ -207,27 +247,68 @@ class QueryFlowTests(unittest.IsolatedAsyncioTestCase):
         first = query.edit_message_text.await_args_list[0]
         self.assertIn('正在查询', first.args[0])
         second = query.edit_message_text.await_args_list[1]
-        self.assertIn('可兑换数量', second.args[0])
+        self.assertIn('预计可兑换', second.args[0])
         self.assertEqual(second.kwargs['parse_mode'], 'HTML')
         self.assertIn('show_exchange', _callbacks(second.kwargs['reply_markup']))
 
 
 class ExchangeMenuTests(unittest.TestCase):
-    def test_menu_text_has_rate_direction_and_amounts(self):
+    def test_menu_text_has_rate_direction_limit_without_repeated_amount_list(self):
         text = main.exchange_menu_text()
         self.assertIn(f'<code>{main.EXCHANGE_RATE}</code> 酥值 = 1 蜜糖值', text)
         self.assertIn('酥糖服(酥值) → 🍯 蜜糖服(蜜糖值)', text)
         self.assertIn(str(main.MAX_EXCHANGE_AMOUNT), text)
-        self.assertIn(f'{main.EXCHANGE_RATE * 20} 酥值 → 20 蜜糖值', text)
+        self.assertIn('想整哪个直接点', text)
+        self.assertNotIn('快捷金额（支出酥值 → 到账蜜糖值）', text)
+        for multiplier in (20, 100, 200):
+            amount_line = f'{main.EXCHANGE_RATE * multiplier} 酥值 → {multiplier} 蜜糖值'
+            self.assertNotIn(amount_line, text)
 
     def test_quick_buttons_contain_spend_and_receive(self):
         markup = main.exchange_markup()
-        first = markup.inline_keyboard[0][0]
-        self.assertEqual(first.text, f'{main.EXCHANGE_RATE * 20} 酥值 → 20 蜜糖值')
-        self.assertEqual(first.callback_data, f'exchange:{main.EXCHANGE_RATE * 20}')
+        self.assertEqual([len(row) for row in markup.inline_keyboard], [1, 1, 1, 2])
+        for row, multiplier in zip(markup.inline_keyboard[:3], (20, 100, 200)):
+            button = row[0]
+            self.assertEqual(button.text, f'{main.EXCHANGE_RATE * multiplier} 酥值 → {multiplier} 蜜糖值')
+            self.assertEqual(button.callback_data, f'exchange:{main.EXCHANGE_RATE * multiplier}')
         callbacks = _callbacks(markup)
         self.assertIn('custom_amount', callbacks)
         self.assertIn('back_to_main', callbacks)
+
+    def test_custom_prompt_has_complete_constraints_and_valid_example(self):
+        text = main.custom_amount_prompt()
+        example = main.EXCHANGE_RATE * 10
+        self.assertIn('正整数', text)
+        self.assertIn('的整数倍', text)
+        self.assertIn(str(main.MAX_EXCHANGE_AMOUNT), text)
+        self.assertIn(f'比如输入 <code>{example}</code>', text)
+        self.assertIn(f'支出 {example} 酥值，到账 {example // main.EXCHANGE_RATE} 蜜糖值', text)
+        self.assertIn('cancel_custom_input', _callbacks(main.custom_amount_markup()))
+
+
+class HistoryMessageTests(unittest.TestCase):
+    def test_empty_history_guides_user_to_first_exchange(self):
+        text = main.history_message([], {
+            'total_exchanges': 0, 'total_sutang': 0, 'total_mitang': 0,
+        })
+        self.assertIn('老哥的兑换小账本', text)
+        self.assertIn('账本还空着', text)
+        self.assertIn('开始兑换', text)
+
+    def test_history_titles_and_success_statistics_keep_their_scope(self):
+        record = {
+            'timestamp': '2026-01-01T00:00:00', 'status': 'success',
+            'sutang_change': -100, 'mitang_change': 10, 'transaction_id': 'tx-1',
+        }
+        text = main.history_message([record], {
+            'total_exchanges': 1, 'total_sutang': -100, 'total_mitang': 10,
+        })
+        self.assertIn('最近的记录给你摆这儿了', text)
+        self.assertIn('成功兑换小结', text)
+        self.assertIn('成功兑换次数: 1', text)
+        self.assertIn('累计成功兑换: 100酥值 → 10蜜糖值', text)
+        self.assertIn('交易编号', text)
+        self.assertIn('tx-1', text)
 
 
 class ConfirmFlowTests(unittest.IsolatedAsyncioTestCase):
@@ -239,9 +320,14 @@ class ConfirmFlowTests(unittest.IsolatedAsyncioTestCase):
         create.assert_awaited_once_with(TG_ID, 100, main.EXCHANGE_RATE)
         kwargs = update.callback_query.edit_message_text.await_args.kwargs
         text = update.callback_query.edit_message_text.await_args.args[0]
-        self.assertIn('请确认兑换信息', text)
+        self.assertIn('瞅一眼金额对不对', text)
+        self.assertIn('支出</b>：<code>100</code> 酥值', text)
+        self.assertIn('到账</b>：<code>10</code> 蜜糖值', text)
+        self.assertIn('方向</b>：🍬 酥糖服 → 🍯 蜜糖服', text)
+        self.assertIn('比例</b>：<code>10</code> 酥值 = 1 蜜糖值', text)
         self.assertIn('10 分钟', text)
         self.assertIn('不可重复提交', text)
+        self.assertEqual([len(row) for row in kwargs['reply_markup'].inline_keyboard], [2, 1])
         callbacks = _callbacks(kwargs['reply_markup'])
         self.assertIn('confirm_exchange:oid-quick', callbacks)
         self.assertIn('cancel_exchange:oid-quick', callbacks)
@@ -262,7 +348,7 @@ class ConfirmFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, ConversationHandler.END)
         create.assert_awaited_once_with(TG_ID, 100, main.EXCHANGE_RATE)
         call = update.message.reply_text.await_args
-        self.assertIn('请确认兑换信息', call.args[0])
+        self.assertIn('瞅一眼金额对不对', call.args[0])
         self.assertIn('10 分钟', call.args[0])
         callbacks = _callbacks(call.kwargs['reply_markup'])
         self.assertIn('confirm_exchange:oid-custom', callbacks)
@@ -291,7 +377,8 @@ class ConfirmFlowTests(unittest.IsolatedAsyncioTestCase):
             'tg_id': TG_ID, 'status': 'created',
             'amount': 100, 'amount_added': 10, 'rate': 10,
         }
-        with patch.object(main, 'db_perform_exchange', AsyncMock(return_value=(True, '✅ 兑换成功！'))) as exchange, \
+        raw_success = '✅ 兑换成功！\n- 扣除酥值: 999\n- 增加蜜糖值: 99'
+        with patch.object(main, 'db_perform_exchange', AsyncMock(return_value=(True, raw_success))) as exchange, \
                 patch.object(main, 'history_db', history), \
                 patch.object(main, 'ADMIN_IDS', [456]), \
                 patch.object(main, 'NOTIFICATION_GROUP_IDS', []):
@@ -302,9 +389,16 @@ class ConfirmFlowTests(unittest.IsolatedAsyncioTestCase):
         edits = update.callback_query.edit_message_text.await_args_list
         self.assertEqual(len(edits), 2)
         self.assertIn('正在处理兑换', edits[0].args[0])
-        self.assertIn('兑换成功', edits[1].args[0])
-        callbacks = _callbacks(edits[1].kwargs['reply_markup'])
-        for expected in ('show_exchange', 'query', 'back_to_main'):
+        final_text = edits[1].args[0]
+        self.assertIn('兑换成功啦，妥了老哥', final_text)
+        self.assertIn('支出</b>：<code>100</code> 酥值', final_text)
+        self.assertIn('到账</b>：<code>10</code> 蜜糖值', final_text)
+        self.assertNotIn('999', final_text)
+        self.assertNotIn('99', final_text)
+        result_markup = edits[1].kwargs['reply_markup']
+        self.assertEqual([len(row) for row in result_markup.inline_keyboard], [2, 2])
+        callbacks = _callbacks(result_markup)
+        for expected in ('show_exchange', 'query', 'history', 'back_to_main'):
             self.assertIn(expected, callbacks)
         # 后台管理员通知使用订单固定金额。
         notify_text = context.bot.send_message.await_args.kwargs['text']
@@ -329,6 +423,66 @@ class ConfirmFlowTests(unittest.IsolatedAsyncioTestCase):
         callbacks = _callbacks(call.kwargs['reply_markup'])
         for expected in ('show_exchange', 'query', 'back_to_main'):
             self.assertIn(expected, callbacks)
+
+
+class ExchangeResultMessageTests(unittest.TestCase):
+    def setUp(self):
+        self.order = {'amount': 100, 'amount_added': 10}
+
+    def test_success_uses_order_amounts_instead_of_raw_display_amounts(self):
+        text = main.format_exchange_result(
+            True, '✅ 兑换成功！\n- 扣除酥值: 888\n- 增加蜜糖值: 88', self.order,
+        )
+        self.assertIn('<code>100</code> 酥值', text)
+        self.assertIn('<code>10</code> 蜜糖值', text)
+        self.assertNotIn('888', text)
+        self.assertNotIn('88', text)
+
+    def test_untrusted_order_amounts_fall_back_to_original_message(self):
+        raw = '✅ 原始结果，金额详情不可用'
+        invalid_orders = (
+            None, {}, {'amount': 'bad', 'amount_added': 10},
+            {'amount': 100}, {'amount': -100, 'amount_added': 10},
+            {'amount': 100, 'amount_added': 0},
+            {'amount': True, 'amount_added': 10},
+        )
+        for order in invalid_orders:
+            with self.subTest(order=order):
+                self.assertEqual(main.format_exchange_result(True, raw, order), raw)
+
+    def test_failure_refund_invalid_and_review_keep_original_details(self):
+        review = (
+            '⚠️ 兑换需要管理员核对，请勿重复提交。\n'
+            '交易编号：tx&lt;1&gt;&amp;\n'
+            '失败原因：&lt;bad&gt;&amp;'
+        )
+        cases = (
+            ('❌ 扣除酥值失败，本次未扣款，请稍后重试。', '这次没换成'),
+            ('❌ 增加蜜糖值失败，已退回酥值。', '酥值已退回'),
+            (db_simple.INVALID_ORDER_MESSAGE, '这份确认已失效'),
+            (review, '兑换待核对'),
+        )
+        for raw, heading in cases:
+            with self.subTest(heading=heading):
+                text = main.format_exchange_result(False, raw, self.order)
+                self.assertIn(heading, text)
+                self.assertIn(raw, text)
+                self.assertIn('支出 <code>100</code> 酥值', text)
+                self.assertIn('预计到账 <code>10</code> 蜜糖值', text)
+        review_text = main.format_exchange_result(False, review, self.order)
+        self.assertIn('tx&lt;1&gt;&amp;', review_text)
+        self.assertIn('&lt;bad&gt;&amp;', review_text)
+        self.assertNotIn('tx<1>&', review_text)
+        self.assertNotIn('<bad>&', review_text)
+        self.assertIn('先别重复兑换', review_text)
+        self.assertIn('交易编号发给管理员', review_text)
+
+    def test_refund_failure_is_not_misreported_as_refunded(self):
+        raw = '❌ 酥糖退款失败，请联系管理员核对。'
+        text = main.format_exchange_result(False, raw, self.order)
+        self.assertIn('这次没换成', text)
+        self.assertIn(raw, text)
+        self.assertNotIn('<b>兑换失败，酥值已退回</b>', text)
 
 
 class FirstWinsTests(unittest.IsolatedAsyncioTestCase):
