@@ -84,6 +84,8 @@ docker compose up -d --build
 
 `config.ini`、`data/` 和 `logs/` 不会包含在镜像中；兑换记录保存在 `data/`。
 
+当前订单串行锁为单进程实现，同一 data 目录只能运行一个 Bot 实例；不要让多个副本共享同一 SQLite。
+
 ## 进阶：积分服务 API
 
 来源服务和目标服务需要提供以下接口：

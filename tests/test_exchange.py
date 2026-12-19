@@ -234,6 +234,8 @@ class ExchangeTests(unittest.IsolatedAsyncioTestCase):
         error = db_simple.ExchangeReviewRequired('abc123', 'credit', '请求超时')
         with patch.object(main, 'db_perform_exchange', side_effect=error), patch.object(main, 'ADMIN_IDS', [456]):
             success, message = await main.perform_exchange(123, 'order123', context)
+        # 通知改为后台任务发送，等待完成后再断言。
+        await main.wait_for_notifications()
         self.assertFalse(success)
         self.assertIn('abc123', message)
         self.assertIn('credit', context.bot.send_message.call_args.kwargs['text'])
@@ -259,8 +261,11 @@ class ExchangeTests(unittest.IsolatedAsyncioTestCase):
         order_id, _ = await db_simple.create_order(123, 100, 10)
         with self.assertRaises(asyncio.CancelledError):
             await db_simple.perform_exchange(123, order_id)
-        self.assertEqual(self.db.get_unresolved_exchange(123)['stage'], 'debit')
-        self.assertEqual(self.db.get_order(order_id)['status'], 'executing')
+        unresolved = self.db.get_unresolved_exchange(123)
+        self.assertEqual(unresolved['stage'], 'debit')
+        order = self.db.get_order(order_id)
+        self.assertEqual(order['status'], 'done')
+        self.assertEqual(order['transaction_id'], unresolved['transaction_id'])
         self.mitang.update_user_credit.assert_not_awaited()
 
 
@@ -292,7 +297,12 @@ class MainInterfaceTests(unittest.IsolatedAsyncioTestCase):
         order_id = 'b' * 32
         update, query, context = self._callback_update('confirm_exchange:' + order_id)
         perform = AsyncMock(return_value=(True, '兑换成功'))
-        with patch.object(main, 'perform_exchange', perform):
+        store = unittest.mock.MagicMock()
+        store.get_order.return_value = {'tg_id': 123, 'status': 'created'}
+        with (
+            patch.object(main, 'history_db', store),
+            patch.object(main, 'perform_exchange', perform),
+        ):
             await main.button_callback_handler(update, context)
         perform.assert_awaited_once_with(123, order_id, context)
         self.assertEqual(query.edit_message_text.await_args.args[0], '兑换成功')
@@ -301,7 +311,12 @@ class MainInterfaceTests(unittest.IsolatedAsyncioTestCase):
         order_id = 'c' * 32
         update, query, context = self._callback_update('cancel_exchange:' + order_id)
         cancel = AsyncMock(return_value=True)
-        with patch.object(main, 'db_cancel_order', cancel):
+        store = unittest.mock.MagicMock()
+        store.get_order.return_value = {'tg_id': 123, 'status': 'created'}
+        with (
+            patch.object(main, 'history_db', store),
+            patch.object(main, 'db_cancel_order', cancel),
+        ):
             await main.button_callback_handler(update, context)
         cancel.assert_awaited_once_with(123, order_id)
         self.assertIn('兑换已取消', query.edit_message_text.await_args.args[0])
